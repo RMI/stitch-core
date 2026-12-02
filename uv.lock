@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.14'",
@@ -621,6 +621,7 @@ dev = [
     { name = "fastapi" },
     { name = "httpx" },
     { name = "pytest" },
+    { name = "rmi-stitch-core", extra = ["asgi"] },
     { name = "ruff" },
     { name = "sqlalchemy" },
     { name = "ty" },
@@ -635,7 +636,7 @@ requires-dist = [
     { name = "opentelemetry-sdk", marker = "extra == 'observability'", specifier = ">=1.30.0" },
     { name = "pydantic", specifier = ">=2.14.3" },
     { name = "pydantic-settings", marker = "extra == 'observability'", specifier = ">=2.15.0" },
-    { name = "rmi-stitch-core", extras = ["observability"], marker = "extra == 'asgi'" },
+    { name = "rmi-stitch-core", extras = ["observability"], marker = "extra == 'asgi'", editable = "." },
     { name = "starlette", marker = "extra == 'asgi'", specifier = ">=1.6.0" },
 ]
 provides-extras = ["observability", "asgi"]
@@ -645,6 +646,7 @@ dev = [
     { name = "fastapi", specifier = ">=0.162.0" },
     { name = "httpx", specifier = ">=0.28.0" },
     { name = "pytest", specifier = ">=9.2.0" },
+    { name = "rmi-stitch-core", extras = ["asgi"], editable = "." },
     { name = "ruff", specifier = ">=0.17.3" },
     { name = "sqlalchemy", specifier = ">=2.1.9" },
     { name = "ty", specifier = ">=0.0.97" },

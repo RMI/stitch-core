@@ -26,11 +26,15 @@ build-backend = "uv_build"
 [tool.uv.build-backend]
 module-name = ["stitch.core"]
 
+[tool.uv.sources]
+rmi-stitch-core = { workspace = true }
+
 [dependency-groups]
 dev = [
     "fastapi>=0.162.0",
     "httpx>=0.28.0",
     "pytest>=9.2.0",
+    "rmi-stitch-core[asgi]",
     "ruff>=0.17.3",
     "sqlalchemy>=2.1.9",
     "ty>=0.0.97",
