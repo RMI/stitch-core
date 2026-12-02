@@ -629,11 +629,11 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "opentelemetry-exporter-otlp-proto-grpc", marker = "extra == 'observability'", specifier = ">=1.30.0" },
+    { name = "opentelemetry-exporter-otlp-proto-grpc", marker = "extra == 'observability'", specifier = ">=1.44.0" },
     { name = "opentelemetry-instrumentation-fastapi", marker = "extra == 'observability'", specifier = ">=0.65b0" },
     { name = "opentelemetry-instrumentation-httpx", marker = "extra == 'observability'", specifier = ">=0.65b0" },
     { name = "opentelemetry-instrumentation-sqlalchemy", marker = "extra == 'observability'", specifier = ">=0.65b0" },
-    { name = "opentelemetry-sdk", marker = "extra == 'observability'", specifier = ">=1.30.0" },
+    { name = "opentelemetry-sdk", marker = "extra == 'observability'", specifier = ">=1.44.0" },
     { name = "pydantic", specifier = ">=2.14.3" },
     { name = "pydantic-settings", marker = "extra == 'observability'", specifier = ">=2.15.0" },
     { name = "rmi-stitch-core", extras = ["observability"], marker = "extra == 'asgi'", editable = "." },
