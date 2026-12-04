@@ -1,3 +1,9 @@
+from openai.types.responses.response_function_web_search import (
+    ActionSearch,
+    ActionFind,
+    ActionOpenPage,
+)
+from openai.types.responses import ResponseOutputMessage, ResponseFunctionWebSearch
 import asyncio
 import json
 from collections.abc import Collection
@@ -114,11 +120,34 @@ async def _suggest(
             tools=[{"type": "web_search"}],
             text_format=SuggestedValue[field_info.annotation],
             store=False,
+            include=["web_search_call.action.sources"],
         )
     except OpenAIError as exc:
         raise AzureResponsesError("Azure Responses request failed.") from exc
     except ValidationError as exc:
         raise ModelOutputError("Model output did not match the field schema.") from exc
+
+    cited_urls: set[str] = set()
+    tool_urls: set[str] = set()
+
+    for item in response.output:
+        match item:
+            case ResponseOutputMessage(content=parts):
+                for part in parts:
+                    if part.type == "output_text":
+                        cited_urls.update(
+                            annotation.url
+                            for annotation in part.annotations
+                            if annotation.type == "url_citation"
+                        )
+            case ResponseFunctionWebSearch(action=ActionSearch(sources=sources_)):
+                tool_urls.update(s.url for s in sources_ or ())
+            case ResponseFunctionWebSearch(
+                action=ActionFind(url=str(url_)) | ActionOpenPage(url=str(url_))
+            ):
+                tool_urls.add(url_)
+
+    all_urls = list(Citation(url=u) for u in cited_urls | tool_urls)
 
     parsed = response.output_parsed
     if parsed is None:
@@ -129,7 +158,7 @@ async def _suggest(
         resource_id=resource_id,
         field=field,
         value=parsed.value if cited else None,
-        citations=parsed.citations if cited else [],
+        citations=all_urls,
         model=response.model,
         rationale=parsed.rationale,
         observed_at=observed_at,
