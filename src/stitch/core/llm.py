@@ -3,7 +3,12 @@ from openai.types.responses.response_function_web_search import (
     ActionFind,
     ActionOpenPage,
 )
-from openai.types.responses import ResponseOutputMessage, ResponseFunctionWebSearch
+from openai.types.responses import (
+    ResponseOutputMessage,
+    ResponseFunctionWebSearch,
+    ParsedResponseOutputMessage,
+    ParsedResponseOutputItem,
+)
 import asyncio
 import json
 from collections.abc import Collection
@@ -127,10 +132,30 @@ async def _suggest(
     except ValidationError as exc:
         raise ModelOutputError("Model output did not match the field schema.") from exc
 
-    cited_urls: set[str] = set()
-    tool_urls: set[str] = set()
+    parsed = response.output_parsed
+    if parsed is None:
+        raise ModelOutputError("Model returned no parsed output.")
 
-    for item in response.output:
+    cites = extract_citations(response.output)
+
+    return FieldSuggestion(
+        resource_id=resource_id,
+        field=field,
+        value=parsed.value if bool(cites) else None,
+        citations=cites,
+        model=response.model,
+        rationale=parsed.rationale,
+        observed_at=observed_at,
+        foundry_response=response.model_dump(mode="json"),
+    )
+
+
+def extract_citations(
+    response_output: list[ParsedResponseOutputItem],
+) -> list[Citation]:
+    cited_urls: set[str] = set()
+
+    for item in response_output:
         match item:
             case ResponseOutputMessage(content=parts):
                 for part in parts:
@@ -141,26 +166,9 @@ async def _suggest(
                             if annotation.type == "url_citation"
                         )
             case ResponseFunctionWebSearch(action=ActionSearch(sources=sources_)):
-                tool_urls.update(s.url for s in sources_ or ())
+                cited_urls.update(s.url for s in sources_ or ())
             case ResponseFunctionWebSearch(
                 action=ActionFind(url=str(url_)) | ActionOpenPage(url=str(url_))
             ):
-                tool_urls.add(url_)
-
-    all_urls = list(Citation(url=u) for u in cited_urls | tool_urls)
-
-    parsed = response.output_parsed
-    if parsed is None:
-        raise ModelOutputError("Model returned no parsed output.")
-
-    cited = bool(parsed.citations)
-    return FieldSuggestion(
-        resource_id=resource_id,
-        field=field,
-        value=parsed.value if cited else None,
-        citations=all_urls,
-        model=response.model,
-        rationale=parsed.rationale,
-        observed_at=observed_at,
-        foundry_response=response.model_dump(mode="json"),
-    )
+                cited_urls.add(url_)
+    return [Citation(url=u) for u in cited_urls]

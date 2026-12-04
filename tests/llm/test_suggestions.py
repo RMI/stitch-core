@@ -1,13 +1,12 @@
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-import httpx2 as httpx
 import pytest
-from openai import AsyncOpenAI
-from pydantic import BaseModel, Field
+from openai import OpenAIError
+from openai.types.responses import ResponseFunctionWebSearch, ResponseOutputMessage
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 import stitch.core.llm as stitch_core_llm
 from stitch.core.llm import (
@@ -15,13 +14,16 @@ from stitch.core.llm import (
     LLMConfigurationError,
     LLMSettings,
     ModelOutputError,
+    extract_citations,
     get_llm_client,
     get_llm_settings,
     suggest_missing_field_values,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from unittest.mock import AsyncMock, MagicMock
+
+    from pytest_mock import MockerFixture
 
 AZURE_ENV_VARS = (
     "STITCH_LLM_AZURE_OPENAI_BASE_URL",
@@ -64,57 +66,20 @@ def isolated_settings(monkeypatch: pytest.MonkeyPatch):
     get_llm_client.cache_clear()
 
 
-def responses_body(payload: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "id": "resp_123",
-        "object": "response",
-        "created_at": 0,
-        "model": "test-model",
-        "status": "completed",
-        "parallel_tool_calls": True,
-        "tool_choice": "auto",
-        "tools": [],
-        "output": [
-            {
-                "type": "message",
-                "id": "msg_123",
-                "role": "assistant",
-                "status": "completed",
-                "content": [
-                    {
-                        "type": "output_text",
-                        "text": json.dumps(payload),
-                        "annotations": [],
-                    }
-                ],
-            }
-        ],
-    }
+def patch_client(mocker: MockerFixture) -> MagicMock:
+    return mocker.patch.object(stitch_core_llm, "get_llm_client").return_value
 
 
-def install_client(
-    monkeypatch: pytest.MonkeyPatch,
-    handler: Callable[[httpx.Request], httpx.Response],
-) -> list[dict[str, Any]]:
-    monkeypatch.setenv("STITCH_LLM_AZURE_OPENAI_MODEL", "test-model")
-    captured: list[dict[str, Any]] = []
-
-    def recording_handler(request: httpx.Request) -> httpx.Response:
-        captured.append(json.loads(request.content))
-        return handler(request)
-
-    client = AsyncOpenAI(
-        base_url="https://example.openai.azure.com/openai/v1",
-        api_key="azure-key",
-        max_retries=0,
-        http_client=httpx.AsyncClient(transport=httpx.MockTransport(recording_handler)),
+def patch_suggest(mocker: MockerFixture) -> AsyncMock:
+    return mocker.patch.object(
+        stitch_core_llm, "_suggest", side_effect=lambda **kwargs: kwargs["field"]
     )
-    monkeypatch.setattr(stitch_core_llm, "get_llm_client", lambda: client)
-    return captured
 
 
-def model_reply(payload: dict[str, Any]) -> Callable[[httpx.Request], httpx.Response]:
-    return lambda request: httpx.Response(200, json=responses_body(payload))
+def patch_raising_parse(mocker: MockerFixture, exc: Exception) -> AsyncMock:
+    client = patch_client(mocker)
+    client.responses.parse = mocker.AsyncMock(side_effect=exc)
+    return client.responses.parse
 
 
 def test_settings_treat_blank_values_as_unset() -> None:
@@ -136,86 +101,56 @@ def test_get_llm_client_requires_azure_configuration() -> None:
 
 
 @pytest.mark.anyio
-async def test_suggest_returns_cited_value(monkeypatch: pytest.MonkeyPatch) -> None:
-    captured = install_client(
-        monkeypatch,
-        model_reply(
-            {
-                "value": "Permian Basin",
-                "rationale": "Public sources identify the basin.",
-                "citations": [{"url": "https://example.com/article", "title": "Example"}],
-            }
-        ),
-    )
-
-    suggestions = await suggest_missing_field_values(
-        resource_id=42,
-        detail_view=Suggestable(data=Record(name="Alpha")),
-        fields=["basin"],
-    )
-
-    assert len(suggestions) == 1
-    suggestion = suggestions[0]
-    assert suggestion.resource_id == 42
-    assert suggestion.field == "basin"
-    assert suggestion.value == "Permian Basin"
-    assert suggestion.rationale == "Public sources identify the basin."
-    assert [c.model_dump() for c in suggestion.citations] == [
-        {"url": "https://example.com/article", "title": "Example"}
-    ]
-    assert suggestion.model == "test-model"
-    assert suggestion.foundry_response["id"] == "resp_123"
-    assert captured[0]["model"] == "test-model"
-    assert captured[0]["tools"] == [{"type": "web_search"}]
-    assert captured[0]["store"] is False
-    assert "The geological basin." in captured[0]["instructions"]
-
-
-@pytest.mark.anyio
-async def test_suggest_drops_value_without_citations(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    install_client(
-        monkeypatch,
-        model_reply(
-            {
-                "value": "Permian Basin",
-                "rationale": "Recalled from memory.",
-                "citations": [],
-            }
-        ),
-    )
-
-    [suggestion] = await suggest_missing_field_values(
-        resource_id=42,
-        detail_view=Suggestable(data=Record(name="Alpha")),
-        fields=["basin"],
-    )
-
-    assert suggestion.value is None
-    assert suggestion.citations == []
-
-
-@pytest.mark.anyio
 async def test_suggest_only_queries_missing_requested_suggestable_fields(
-    monkeypatch: pytest.MonkeyPatch,
+    mocker: MockerFixture,
 ) -> None:
-    captured = install_client(
-        monkeypatch,
-        model_reply({"value": None, "rationale": "No evidence.", "citations": []}),
-    )
+    client = patch_client(mocker)
+    suggest = patch_suggest(mocker)
+    detail_view = Suggestable(data=Record(name="Alpha"), suggestable_fields=("name", "basin"))
 
     suggestions = await suggest_missing_field_values(
         resource_id=42,
-        detail_view=Suggestable(
-            data=Record(name="Alpha"),
-            suggestable_fields=("name", "basin"),
-        ),
+        detail_view=detail_view,
         fields=["name", "basin", "country"],
     )
 
-    assert [suggestion.field for suggestion in suggestions] == ["basin"]
-    assert len(captured) == 1
+    assert suggestions == ["basin"]
+    suggest.assert_awaited_once_with(
+        client=client,
+        resource_id=42,
+        field="basin",
+        detail_view=detail_view,
+        observed_at=mocker.ANY,
+        settings=get_llm_settings(),
+    )
+
+
+@pytest.mark.anyio
+async def test_suggest_passes_shared_arguments_to_each_call(mocker: MockerFixture) -> None:
+    client = patch_client(mocker)
+    suggest = patch_suggest(mocker)
+    detail_view = Suggestable(data=Record(name="Alpha"))
+
+    suggestions = await suggest_missing_field_values(
+        resource_id=42,
+        detail_view=detail_view,
+        fields=["country", "basin"],
+    )
+
+    assert suggestions == ["basin", "country"]
+    shared = {
+        "client": client,
+        "resource_id": 42,
+        "detail_view": detail_view,
+        "observed_at": mocker.ANY,
+        "settings": get_llm_settings(),
+    }
+    assert suggest.await_args_list == [
+        mocker.call(field="basin", **shared),
+        mocker.call(field="country", **shared),
+    ]
+    first, second = suggest.await_args_list
+    assert first.kwargs["observed_at"] is second.kwargs["observed_at"]
 
 
 @pytest.mark.anyio
@@ -230,8 +165,8 @@ async def test_suggest_returns_empty_without_calling_model_when_nothing_is_missi
 
 
 @pytest.mark.anyio
-async def test_suggest_wraps_request_failures(monkeypatch: pytest.MonkeyPatch) -> None:
-    install_client(monkeypatch, lambda request: httpx.Response(500, json={}))
+async def test_suggest_wraps_request_failures(mocker: MockerFixture) -> None:
+    parse = patch_raising_parse(mocker, OpenAIError("boom"))
 
     with pytest.raises(AzureResponsesError):
         await suggest_missing_field_values(
@@ -239,13 +174,14 @@ async def test_suggest_wraps_request_failures(monkeypatch: pytest.MonkeyPatch) -
             detail_view=Suggestable(data=Record(name="Alpha")),
             fields=["basin"],
         )
+    parse.assert_awaited_once()
 
 
 @pytest.mark.anyio
-async def test_suggest_rejects_output_that_does_not_match_schema(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    install_client(monkeypatch, model_reply({"value": "Permian Basin"}))
+async def test_suggest_rejects_output_that_does_not_match_schema(mocker: MockerFixture) -> None:
+    with pytest.raises(ValidationError) as validation_error:
+        TypeAdapter(int).validate_python("not an int")
+    parse = patch_raising_parse(mocker, validation_error.value)
 
     with pytest.raises(ModelOutputError):
         await suggest_missing_field_values(
@@ -253,3 +189,98 @@ async def test_suggest_rejects_output_that_does_not_match_schema(
             detail_view=Suggestable(data=Record(name="Alpha")),
             fields=["basin"],
         )
+    parse.assert_awaited_once()
+
+
+def url_citation(url: str) -> dict[str, Any]:
+    return {"type": "url_citation", "url": url, "title": "T", "start_index": 0, "end_index": 0}
+
+
+def message(*parts: dict[str, Any]) -> ResponseOutputMessage:
+    return ResponseOutputMessage.model_validate(
+        {
+            "type": "message",
+            "id": "msg",
+            "role": "assistant",
+            "status": "completed",
+            "content": list(parts),
+        }
+    )
+
+
+def output_text(*annotations: dict[str, Any]) -> dict[str, Any]:
+    return {"type": "output_text", "text": "", "annotations": list(annotations)}
+
+
+def web_search(action: dict[str, Any]) -> ResponseFunctionWebSearch:
+    return ResponseFunctionWebSearch.model_validate(
+        {"type": "web_search_call", "id": "ws", "status": "completed", "action": action}
+    )
+
+
+def search(*urls: str) -> dict[str, Any]:
+    return {"type": "search", "sources": [{"type": "url", "url": u} for u in urls]}
+
+
+@pytest.mark.parametrize(
+    ("output", "expected_urls"),
+    [
+        pytest.param([], set(), id="empty"),
+        pytest.param(
+            [message(output_text(url_citation("https://a.test")))],
+            {"https://a.test"},
+            id="message-url-citation",
+        ),
+        pytest.param(
+            [
+                message(
+                    output_text(
+                        {"type": "file_citation", "file_id": "f", "filename": "f", "index": 0}
+                    ),
+                    {"type": "refusal", "refusal": "no"},
+                )
+            ],
+            set(),
+            id="message-ignores-non-url-parts",
+        ),
+        pytest.param(
+            [web_search(search("https://a.test", "https://b.test"))],
+            {"https://a.test", "https://b.test"},
+            id="search-sources",
+        ),
+        pytest.param(
+            [web_search({"type": "search", "sources": None})],
+            set(),
+            id="search-without-sources",
+        ),
+        pytest.param(
+            [web_search({"type": "find_in_page", "url": "https://a.test", "pattern": "x"})],
+            {"https://a.test"},
+            id="find-in-page",
+        ),
+        pytest.param(
+            [web_search({"type": "open_page", "url": "https://a.test"})],
+            {"https://a.test"},
+            id="open-page",
+        ),
+        pytest.param(
+            [web_search({"type": "open_page", "url": None})],
+            set(),
+            id="open-page-without-url",
+        ),
+        pytest.param(
+            [
+                message(output_text(url_citation("https://a.test"))),
+                web_search(search("https://a.test")),
+            ],
+            {"https://a.test"},
+            id="dedupes-across-items",
+        ),
+    ],
+)
+def test_extract_citations(output: list[Any], expected_urls: set[str]) -> None:
+    citations = extract_citations(output)
+
+    assert {c.url for c in citations} == expected_urls
+    assert len(citations) == len(expected_urls)
+    assert all(c.title is None for c in citations)
