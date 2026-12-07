@@ -26,7 +26,7 @@ Our main goal is to ensure that git version tags always align with a correspondi
 
 - The **package version** is the source of truth! Tags are derived from the **package version**.
 - Don't create version tags (`"vX.X.X"`) manually, use the scripts.
-- Branch protection rules permit developers to push `v*` tags
+- Branch protection rules permit repository admins and organization owners to push `v*` tags
 - It's not strictly necessary to create tags whenever the **package version** is changed.
 - As of 2026-11-18, we only use major, minor, patch, and the `dev` pre-release version segment. We use `stable` as a convenience supported by `uv version` (see [[#Stable Releases]])
 
