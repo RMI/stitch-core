@@ -35,6 +35,7 @@ Given the manual process, we're free to create releases whenever we desire. So w
 ## Releasing
 
 - Our CI automatically publishes to PyPI when a release is created, so assume that the release process implicitly covers PyPI.
+- Creating a GitHub release from our dev tooling (`mise` tasks) uses the `gh` CLI. See [Managing personal access tokens](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens) and the [`gh` docs](https://cli.github.com/manual/) for how to configure `gh`. The token needs at lest the "Contents:write" permission on this repository.
 - All the `mise` tasks associated with versioning and releasing assume a clean working tree, so even untracked files will lead to an error.
 
 ### Release Scenarios
