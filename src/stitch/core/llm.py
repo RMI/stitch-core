@@ -1,14 +1,3 @@
-from openai.types.responses.response_function_web_search import (
-    ActionSearch,
-    ActionFind,
-    ActionOpenPage,
-)
-from openai.types.responses import (
-    ResponseOutputMessage,
-    ResponseFunctionWebSearch,
-    ParsedResponseOutputMessage,
-    ParsedResponseOutputItem,
-)
 import asyncio
 import json
 from collections.abc import Collection
@@ -16,6 +5,16 @@ from datetime import UTC, datetime
 from functools import lru_cache
 
 from openai import AsyncOpenAI, OpenAIError
+from openai.types.responses import (
+    ParsedResponseOutputItem,
+    ResponseFunctionWebSearch,
+    ResponseOutputMessage,
+)
+from openai.types.responses.response_function_web_search import (
+    ActionFind,
+    ActionOpenPage,
+    ActionSearch,
+)
 from pydantic import ValidationError
 
 from ._internal.llm import (
@@ -110,6 +109,10 @@ async def _suggest(
     description = field_info.description or field
     coalesced = json.dumps(detail_view.data.model_dump(mode="json"))
     sources = json.dumps([source.model_dump(mode="json") for source in detail_view.source_data])
+
+    class _SuggestedValue(SuggestedValue[field_info.annotation]):
+        value: field_info.annotation
+
     try:
         response = await client.responses.parse(
             model=settings.azure_openai_model or "",
@@ -123,7 +126,7 @@ async def _suggest(
                 f"Coalesced Stitch record:\n{coalesced}\n\nSource records behind it:\n{sources}"
             ),
             tools=[{"type": "web_search"}],
-            text_format=SuggestedValue[field_info.annotation],
+            text_format=_SuggestedValue,
             store=False,
             include=["web_search_call.action.sources"],
         )
