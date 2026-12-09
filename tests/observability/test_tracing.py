@@ -165,7 +165,7 @@ def test_logging_span_exporter_truncates_long_attributes(caplog) -> None:
     records = [r for r in caplog.records if r.name == "stitch.core.observability.trace"]
     logged = records[0].event["attributes"]["db.statement"]
     assert logged.endswith("…")
-    assert len(logged) == 2000 + 1  # 2000-char cap + the ellipsis
+    assert len(logged) == 2000 + 1
 
 
 def test_logging_span_exporter_truncates_sequence_attributes(caplog) -> None:

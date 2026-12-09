@@ -153,13 +153,6 @@ def instrument_fastapi(app: "FastAPI") -> None:
 
 
 def instrument_httpx() -> None:
-    """Auto-instrument httpx so outbound calls inject the W3C ``traceparent``.
-
-    This is what links a service's downstream calls (via ``AsyncStitchClient`` /
-    the Azure client) into the same trace the receiving service continues.
-    Imported lazily so the instrumentor's optional ``httpx`` dependency is only
-    required by services that actually call this.
-    """
     from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor  # noqa: PLC0415
 
     HTTPXClientInstrumentor().instrument()
