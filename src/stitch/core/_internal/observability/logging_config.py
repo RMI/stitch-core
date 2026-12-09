@@ -1,14 +1,3 @@
-"""Shared structured logging for Stitch services.
-
-Installs a single stdout handler on the root logger with a JSON formatter, so
-the per-request / per-query events (and the span records emitted by
-:class:`~stitch.core.observability.LoggingSpanExporter`) are machine-parseable
-in Log Analytics. Optionally stamps a fixed set of resource attributes
-(``deployment.name``, ``service.version``, ...) onto every record so logs carry
-the same deployment metadata as trace spans and can be sliced/compared across
-deployments and PRs.
-"""
-
 import json
 import logging
 import os

@@ -27,6 +27,7 @@ module-name = ["stitch.core"]
 
 [tool.uv.sources]
 rmi-stitch-core = { workspace = true }
+
 [dependency-groups]
 dev = [
     "fastapi>=0.162.0",

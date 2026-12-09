@@ -46,7 +46,7 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
         return {}
 
     def on_request_finish(self, state: object) -> None:
-        """Hook: tear down any context established in ``on_request_start``."""
+        pass
 
     async def dispatch(self, request: "Request", call_next) -> "Response":
         request_id = uuid4().hex

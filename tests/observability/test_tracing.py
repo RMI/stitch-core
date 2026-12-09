@@ -187,7 +187,7 @@ def test_logging_span_exporter_truncates_sequence_attributes(caplog) -> None:
     assert tags[0].endswith("…") and len(tags[0]) == 2000 + 1
     assert tags[1] == "short"
     many = attrs["many"]
-    assert len(many) == 100 + 1 
+    assert len(many) == 100 + 1
     assert many[-1].startswith("…")
 
 
