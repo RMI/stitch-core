@@ -16,7 +16,6 @@ observability = [
   "opentelemetry-instrumentation-httpx>=0.65b0",
   "pydantic-settings>=2.15.0",
 ]
-# Middleware needs Starlette, and importing it loads the observability package.
 asgi = ["rmi-stitch-core[observability]", "starlette>=1.6.0"]
 
 [build-system]
@@ -28,7 +27,6 @@ module-name = ["stitch.core"]
 
 [tool.uv.sources]
 rmi-stitch-core = { workspace = true }
-
 [dependency-groups]
 dev = [
     "fastapi>=0.162.0",

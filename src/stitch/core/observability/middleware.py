@@ -1,5 +1,3 @@
-"""Per-request context and logging middleware (requires `rmi-stitch-core[asgi]`)."""
-
 from stitch.core._internal.observability.middleware import (
     RequestContextMiddleware,
     request_id_var,
