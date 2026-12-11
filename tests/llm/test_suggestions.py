@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -220,6 +221,33 @@ def web_search(action: dict[str, Any]) -> ResponseFunctionWebSearch:
 
 def search(*urls: str) -> dict[str, Any]:
     return {"type": "search", "sources": [{"type": "url", "url": u} for u in urls]}
+
+
+@pytest.mark.anyio
+async def test_suggest_returns_cited_value(mocker: MockerFixture) -> None:
+    url = "https://a.test"
+    response = mocker.Mock(
+        output_parsed=mocker.Mock(value="Permian", rationale="The source names the basin."),
+        output=[web_search(search(url))],
+        model="test-model",
+        model_dump=mocker.Mock(return_value={}),
+    )
+    client = mocker.Mock()
+    client.responses.parse = mocker.AsyncMock(return_value=response)
+
+    suggestion = await stitch_core_llm._suggest(  # noqa: SLF001
+        client=client,
+        resource_id=42,
+        field="basin",
+        detail_view=Suggestable(data=Record(name="Alpha")),
+        observed_at=datetime.now(UTC),
+        settings=LLMSettings(azure_openai_model="test-model"),
+    )
+
+    client.responses.parse.assert_awaited_once()
+    assert suggestion.field == "basin"
+    assert suggestion.value == "Permian"
+    assert [citation.url for citation in suggestion.citations] == [url]
 
 
 @pytest.mark.parametrize(

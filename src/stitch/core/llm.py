@@ -3,6 +3,7 @@ import json
 from collections.abc import Collection
 from datetime import UTC, datetime
 from functools import lru_cache
+from typing import Annotated
 
 from openai import AsyncOpenAI, OpenAIError
 from openai.types.responses import (
@@ -111,7 +112,7 @@ async def _suggest(
     sources = json.dumps([source.model_dump(mode="json") for source in detail_view.source_data])
 
     class _SuggestedValue(SuggestedValue[field_info.annotation]):
-        value: field_info.annotation
+        value: Annotated[field_info.annotation, field_info]
 
     try:
         response = await client.responses.parse(
