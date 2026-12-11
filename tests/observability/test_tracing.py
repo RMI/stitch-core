@@ -26,7 +26,7 @@ def test_configure_tracing_disabled_returns_none() -> None:
 
 def test_configure_tracing_rejects_unknown_exporter() -> None:
     with pytest.raises(ValueError, match="exporter must be one of"):
-        configure_tracing(service_name="svc", exporter="consle")  # ty: ignore[invalid-argument-type]
+        configure_tracing(service_name="svc", exporter="consle")
 
 
 def test_configure_tracing_rejects_out_of_range_sample_ratio() -> None:
@@ -76,7 +76,7 @@ def test_setup_fastapi_tracing_disabled_skips_instrumentation(monkeypatch) -> No
     monkeypatch.setattr(pkg_tracing, "instrument_fastapi", lambda _app: calls.append("fastapi"))
     monkeypatch.setattr(pkg_tracing, "instrument_httpx", lambda: calls.append("httpx"))
     provider = setup_fastapi_tracing(
-        object(),  # ty: ignore[invalid-argument-type]
+        object(),
         service_name="svc",
         settings=OTelSettings(otel_traces_exporter="none"),
     )
@@ -90,7 +90,7 @@ def test_setup_fastapi_tracing_instruments_app_and_httpx(monkeypatch) -> None:
     monkeypatch.setattr(pkg_tracing, "instrument_fastapi", lambda _app: calls.append("fastapi"))
     monkeypatch.setattr(pkg_tracing, "instrument_httpx", lambda: calls.append("httpx"))
     provider = setup_fastapi_tracing(
-        object(),  # ty: ignore[invalid-argument-type]
+        object(),
         service_name="svc",
         settings=OTelSettings(otel_traces_exporter="console"),
     )
@@ -104,7 +104,7 @@ def test_setup_fastapi_tracing_can_skip_outbound_httpx(monkeypatch) -> None:
     monkeypatch.setattr(pkg_tracing, "instrument_fastapi", lambda _app: calls.append("fastapi"))
     monkeypatch.setattr(pkg_tracing, "instrument_httpx", lambda: calls.append("httpx"))
     setup_fastapi_tracing(
-        object(),  # ty: ignore[invalid-argument-type]
+        object(),
         service_name="svc",
         settings=OTelSettings(otel_traces_exporter="console"),
         instrument_outbound_httpx=False,
@@ -116,10 +116,10 @@ def test_setup_sqlalchemy_tracing_noop_when_disabled(monkeypatch) -> None:
     calls: list[object] = []
     monkeypatch.setattr(pkg_tracing, "instrument_sqlalchemy", lambda e: calls.append(e))
     assert (
-        setup_sqlalchemy_tracing(object(), settings=OTelSettings(otel_traces_exporter="none"))  # ty: ignore[invalid-argument-type]
+        setup_sqlalchemy_tracing(object(), settings=OTelSettings(otel_traces_exporter="none"))
         is False
     )
-    assert setup_sqlalchemy_tracing(object(), settings=OTelSettings(otel_enabled=False)) is False  # ty: ignore[invalid-argument-type]
+    assert setup_sqlalchemy_tracing(object(), settings=OTelSettings(otel_enabled=False)) is False
     assert calls == []
 
 
@@ -128,7 +128,7 @@ def test_setup_sqlalchemy_tracing_instruments_when_enabled(monkeypatch) -> None:
     monkeypatch.setattr(pkg_tracing, "instrument_sqlalchemy", lambda e: calls.append(e))
     engine = object()
     assert (
-        setup_sqlalchemy_tracing(engine, settings=OTelSettings(otel_traces_exporter="console"))  # ty: ignore[invalid-argument-type]
+        setup_sqlalchemy_tracing(engine, settings=OTelSettings(otel_traces_exporter="console"))
         is True
     )
     assert calls == [engine]
