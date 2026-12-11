@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from openai import OpenAIError
 from openai.types.responses import ResponseFunctionWebSearch, ResponseOutputMessage
-from pydantic import BaseModel, Field, TypeAdapter, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 import stitch.core.llm as stitch_core_llm
 from stitch.core.llm import (
@@ -76,12 +76,6 @@ def patch_suggest(mocker: MockerFixture) -> AsyncMock:
     return mocker.patch.object(
         stitch_core_llm, "_suggest", side_effect=lambda **kwargs: kwargs["field"]
     )
-
-
-def patch_raising_parse(mocker: MockerFixture, exc: Exception) -> AsyncMock:
-    client = patch_client(mocker)
-    client.responses.parse = mocker.AsyncMock(side_effect=exc)
-    return client.responses.parse
 
 
 def test_settings_treat_blank_values_as_unset() -> None:
@@ -166,34 +160,6 @@ async def test_suggest_returns_empty_without_calling_model_when_nothing_is_missi
     assert suggestions == []
 
 
-@pytest.mark.anyio
-async def test_suggest_wraps_request_failures(mocker: MockerFixture) -> None:
-    parse = patch_raising_parse(mocker, OpenAIError("boom"))
-
-    with pytest.raises(AzureResponsesError):
-        await suggest_missing_field_values(
-            resource_id=42,
-            detail_view=Suggestable(data=Record(name="Alpha")),
-            fields=["basin"],
-        )
-    parse.assert_awaited_once()
-
-
-@pytest.mark.anyio
-async def test_suggest_rejects_output_that_does_not_match_schema(mocker: MockerFixture) -> None:
-    with pytest.raises(ValidationError) as validation_error:
-        TypeAdapter(int).validate_python("not an int")
-    parse = patch_raising_parse(mocker, validation_error.value)
-
-    with pytest.raises(ModelOutputError):
-        await suggest_missing_field_values(
-            resource_id=42,
-            detail_view=Suggestable(data=Record(name="Alpha")),
-            fields=["basin"],
-        )
-    parse.assert_awaited_once()
-
-
 def url_citation(url: str) -> dict[str, Any]:
     return {"type": "url_citation", "url": url, "title": "T", "start_index": 0, "end_index": 0}
 
@@ -224,73 +190,22 @@ def search(*urls: str) -> dict[str, Any]:
     return {"type": "search", "sources": [{"type": "url", "url": u} for u in urls]}
 
 
-@pytest.mark.anyio
-@pytest.mark.parametrize(
-    ("value", "claimed_citations", "output", "expected_value", "expected_citations"),
-    [
-        pytest.param(
-            "Permian",
-            [
-                Citation(url="https://find.test", title="Find result"),
-                Citation(url="https://search.test", title="Search result"),
-                Citation(url="https://unobserved.test"),
-                Citation(url="https://open.test", title="Opened page"),
-                Citation(url="https://find.test", title="Duplicate"),
-            ],
-            [
-                web_search(search("https://search.test", "https://unclaimed.test")),
-                web_search({"type": "open_page", "url": "https://open.test"}),
-                web_search({"type": "find_in_page", "url": "https://find.test", "pattern": "x"}),
-            ],
-            "Permian",
-            [
-                Citation(url="https://find.test", title="Find result"),
-                Citation(url="https://search.test", title="Search result"),
-                Citation(url="https://open.test", title="Opened page"),
-            ],
-            id="keeps-observed-citations-in-model-order",
-        ),
-        pytest.param(
-            "Permian",
-            [Citation(url="https://annotation.test")],
-            [
-                web_search(search("https://annotation.test/")),
-                message(output_text(url_citation("https://annotation.test"))),
-            ],
-            None,
-            [],
-            id="nulls-value-without-an-observed-citation",
-        ),
-        pytest.param(
-            None,
-            [Citation(url="https://search.test")],
-            [web_search(search("https://search.test"))],
-            None,
-            [],
-            id="drops-citations-for-null-value",
-        ),
-    ],
-)
-async def test_suggest_filters_citations(
-    mocker: MockerFixture,
-    value: str | None,
-    claimed_citations: list[Citation],
-    output: list[ResponseFunctionWebSearch | ResponseOutputMessage],
-    expected_value: str | None,
-    expected_citations: list[Citation],
-) -> None:
+def client_with_parsed_suggestion(
+    mocker: MockerFixture, *, value: str | None, citation: Citation, observed_url: str
+) -> MagicMock:
     response = mocker.Mock(
-        output_parsed=mocker.Mock(
-            value=value, rationale="Model rationale", citations=claimed_citations
-        ),
-        output=output,
+        output_parsed=mocker.Mock(value=value, rationale="Model rationale", citations=[citation]),
+        output=[web_search(search(observed_url))],
         model="test-model",
         model_dump=mocker.Mock(return_value={}),
     )
-    client = mocker.Mock()
+    client = mocker.MagicMock()
     client.responses.parse = mocker.AsyncMock(return_value=response)
+    return client
 
-    suggestion = await stitch_core_llm._suggest(  # noqa: SLF001
+
+async def suggest_basin(client: MagicMock) -> stitch_core_llm.FieldSuggestion:
+    return await stitch_core_llm._suggest(  # noqa: SLF001
         client=client,
         resource_id=42,
         field="basin",
@@ -299,10 +214,98 @@ async def test_suggest_filters_citations(
         settings=LLMSettings(azure_openai_model="test-model"),
     )
 
+
+@pytest.mark.anyio
+async def test_suggest_returns_cited_value(mocker: MockerFixture) -> None:
+    citation = Citation(url="https://source.test", title="Basin report")
+    client = client_with_parsed_suggestion(
+        mocker, value="Permian", citation=citation, observed_url=citation.url
+    )
+
+    suggestion = await suggest_basin(client)
+
     client.responses.parse.assert_awaited_once()
     assert suggestion.field == "basin"
-    assert suggestion.value == expected_value
-    assert suggestion.citations == expected_citations
+    assert suggestion.value == "Permian"
+    assert suggestion.citations == [citation]
+
+
+@pytest.mark.anyio
+async def test_suggest_nulls_value_without_matching_citation(mocker: MockerFixture) -> None:
+    client = client_with_parsed_suggestion(
+        mocker,
+        value="Permian",
+        citation=Citation(url="https://unobserved.test"),
+        observed_url="https://source.test",
+    )
+
+    suggestion = await suggest_basin(client)
+
+    assert suggestion.value is None
+    assert suggestion.citations == []
+
+
+@pytest.mark.anyio
+async def test_suggest_drops_citations_for_null_value(mocker: MockerFixture) -> None:
+    citation = Citation(url="https://source.test")
+    client = client_with_parsed_suggestion(
+        mocker, value=None, citation=citation, observed_url=citation.url
+    )
+
+    suggestion = await suggest_basin(client)
+
+    assert suggestion.value is None
+    assert suggestion.citations == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("parse_error", "expected_error"),
+    [
+        pytest.param(OpenAIError("Request failed"), AzureResponsesError, id="request-error"),
+        pytest.param(
+            ValidationError.from_exception_data(
+                "Suggested value",
+                [{"type": "string_type", "loc": ("value",), "input": 42}],
+            ),
+            ModelOutputError,
+            id="validation-error",
+        ),
+    ],
+)
+async def test_suggest_wraps_parse_errors(
+    mocker: MockerFixture, parse_error: Exception, expected_error: type[Exception]
+) -> None:
+    client = mocker.MagicMock()
+    client.responses.parse = mocker.AsyncMock(side_effect=parse_error)
+
+    with pytest.raises(expected_error) as exc_info:
+        await suggest_basin(client)
+
+    client.responses.parse.assert_awaited_once()
+    assert exc_info.value.__cause__ is parse_error
+
+
+def test_extract_citations_keeps_observed_claims_in_model_order() -> None:
+    found = Citation(url="https://find.test", title="Find result")
+    searched = Citation(url="https://search.test", title="Search result")
+    opened = Citation(url="https://open.test", title="Opened page")
+    annotation_url = "https://annotation.test"
+    output = [
+        web_search(search(searched.url, "https://unclaimed.test", f"{annotation_url}/")),
+        web_search({"type": "open_page", "url": opened.url}),
+        web_search({"type": "find_in_page", "url": found.url, "pattern": "x"}),
+        message(output_text(url_citation(annotation_url))),
+    ]
+    claimed = [
+        found,
+        searched,
+        Citation(url=annotation_url),
+        opened,
+        Citation(url=found.url, title="Duplicate"),
+    ]
+
+    assert extract_citations(output, claimed) == [found, searched, opened]
 
 
 @pytest.mark.parametrize(
