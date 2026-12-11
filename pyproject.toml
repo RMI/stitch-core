@@ -5,7 +5,11 @@ description = "Core functionality for the Stitch platform."
 readme = "README.md"
 authors = [{ name = "Michael Barlow", email = "mbarlow@rmi.org" }]
 requires-python = ">=3.12"
-dependencies = ["pydantic>=2.14.3"]
+dependencies = [
+  "openai>=3.57.0",
+  "pydantic>=2.14.3",
+  "pydantic-settings>=2.16.3",
+]
 
 [project.optional-dependencies]
 observability = [
@@ -30,13 +34,14 @@ rmi-stitch-core = { workspace = true }
 
 [dependency-groups]
 dev = [
-    "fastapi>=0.162.0",
-    "httpx2>=2.17.0",
-    "pytest>=9.2.0",
-    "rmi-stitch-core[asgi]",
-    "ruff>=0.17.3",
-    "sqlalchemy>=2.1.9",
-    "ty>=0.0.97",
+  "fastapi>=0.162.0",
+  "httpx2>=2.17.0",
+  "pytest>=9.2.0",
+  "pytest-mock>=3.17.0",
+  "rmi-stitch-core[asgi]",
+  "ruff>=0.17.3",
+  "sqlalchemy>=2.1.9",
+  "ty>=0.0.97",
 ]
 
 [tool.ruff]
