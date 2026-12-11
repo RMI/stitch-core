@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 import stitch.core.llm as stitch_core_llm
 from stitch.core.llm import (
     AzureResponsesError,
+    Citation,
     LLMConfigurationError,
     LLMSettings,
     ModelOutputError,
@@ -224,11 +225,65 @@ def search(*urls: str) -> dict[str, Any]:
 
 
 @pytest.mark.anyio
-async def test_suggest_returns_cited_value(mocker: MockerFixture) -> None:
-    url = "https://a.test"
+@pytest.mark.parametrize(
+    ("value", "claimed_citations", "output", "expected_value", "expected_citations"),
+    [
+        pytest.param(
+            "Permian",
+            [
+                Citation(url="https://find.test", title="Find result"),
+                Citation(url="https://search.test", title="Search result"),
+                Citation(url="https://unobserved.test"),
+                Citation(url="https://open.test", title="Opened page"),
+                Citation(url="https://find.test", title="Duplicate"),
+            ],
+            [
+                web_search(search("https://search.test", "https://unclaimed.test")),
+                web_search({"type": "open_page", "url": "https://open.test"}),
+                web_search({"type": "find_in_page", "url": "https://find.test", "pattern": "x"}),
+            ],
+            "Permian",
+            [
+                Citation(url="https://find.test", title="Find result"),
+                Citation(url="https://search.test", title="Search result"),
+                Citation(url="https://open.test", title="Opened page"),
+            ],
+            id="keeps-observed-citations-in-model-order",
+        ),
+        pytest.param(
+            "Permian",
+            [Citation(url="https://annotation.test")],
+            [
+                web_search(search("https://annotation.test/")),
+                message(output_text(url_citation("https://annotation.test"))),
+            ],
+            None,
+            [],
+            id="nulls-value-without-an-observed-citation",
+        ),
+        pytest.param(
+            None,
+            [Citation(url="https://search.test")],
+            [web_search(search("https://search.test"))],
+            None,
+            [],
+            id="drops-citations-for-null-value",
+        ),
+    ],
+)
+async def test_suggest_filters_citations(
+    mocker: MockerFixture,
+    value: str | None,
+    claimed_citations: list[Citation],
+    output: list[ResponseFunctionWebSearch | ResponseOutputMessage],
+    expected_value: str | None,
+    expected_citations: list[Citation],
+) -> None:
     response = mocker.Mock(
-        output_parsed=mocker.Mock(value="Permian", rationale="The source names the basin."),
-        output=[web_search(search(url))],
+        output_parsed=mocker.Mock(
+            value=value, rationale="Model rationale", citations=claimed_citations
+        ),
+        output=output,
         model="test-model",
         model_dump=mocker.Mock(return_value={}),
     )
@@ -246,69 +301,23 @@ async def test_suggest_returns_cited_value(mocker: MockerFixture) -> None:
 
     client.responses.parse.assert_awaited_once()
     assert suggestion.field == "basin"
-    assert suggestion.value == "Permian"
-    assert [citation.url for citation in suggestion.citations] == [url]
+    assert suggestion.value == expected_value
+    assert suggestion.citations == expected_citations
 
 
 @pytest.mark.parametrize(
-    ("output", "expected_urls"),
+    "output",
     [
-        pytest.param([], set(), id="empty"),
-        pytest.param(
-            [message(output_text(url_citation("https://a.test")))],
-            {"https://a.test"},
-            id="message-url-citation",
-        ),
-        pytest.param(
-            [
-                message(
-                    output_text(
-                        {"type": "file_citation", "file_id": "f", "filename": "f", "index": 0}
-                    ),
-                    {"type": "refusal", "refusal": "no"},
-                )
-            ],
-            set(),
-            id="message-ignores-non-url-parts",
-        ),
-        pytest.param(
-            [web_search(search("https://a.test", "https://b.test"))],
-            {"https://a.test", "https://b.test"},
-            id="search-sources",
-        ),
+        pytest.param([], id="empty"),
         pytest.param(
             [web_search({"type": "search", "sources": None})],
-            set(),
             id="search-without-sources",
         ),
         pytest.param(
-            [web_search({"type": "find_in_page", "url": "https://a.test", "pattern": "x"})],
-            {"https://a.test"},
-            id="find-in-page",
-        ),
-        pytest.param(
-            [web_search({"type": "open_page", "url": "https://a.test"})],
-            {"https://a.test"},
-            id="open-page",
-        ),
-        pytest.param(
             [web_search({"type": "open_page", "url": None})],
-            set(),
             id="open-page-without-url",
-        ),
-        pytest.param(
-            [
-                message(output_text(url_citation("https://a.test"))),
-                web_search(search("https://a.test")),
-            ],
-            {"https://a.test"},
-            id="dedupes-across-items",
         ),
     ],
 )
-def test_extract_citations(output: list[Any], expected_urls: set[str]) -> None:
-    citations = extract_citations(output)
-
-    assert {c.url for c in citations} == expected_urls
-    assert len(citations) == len(expected_urls)
-    assert all(c.title is None for c in citations)
+def test_extract_citations_ignores_missing_urls(output: list[ResponseFunctionWebSearch]) -> None:
+    assert extract_citations(output, [Citation(url="https://a.test")]) == []

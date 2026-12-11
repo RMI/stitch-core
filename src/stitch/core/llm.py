@@ -1,16 +1,12 @@
 import asyncio
 import json
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from datetime import UTC, datetime
 from functools import lru_cache
 from typing import Annotated
 
 from openai import AsyncOpenAI, OpenAIError
-from openai.types.responses import (
-    ParsedResponseOutputItem,
-    ResponseFunctionWebSearch,
-    ResponseOutputMessage,
-)
+from openai.types.responses import ParsedResponseOutputItem, ResponseFunctionWebSearch
 from openai.types.responses.response_function_web_search import (
     ActionFind,
     ActionOpenPage,
@@ -119,9 +115,10 @@ async def _suggest(
             model=settings.azure_openai_model or "",
             instructions=(
                 f"You infer the `{field}` value for one oil and gas field. That field "
-                f"means: {description} Search the public web for evidence and cite "
-                f"every page you use. Return a null value unless a public citation "
-                f"supports it. Infer no field other than `{field}`."
+                f"means: {description} Search the public web for evidence. In citations, "
+                "list only pages that directly support the value, using the exact URLs "
+                "returned by web search. If no such page supports the value, return a "
+                f"null value and an empty citations list. Infer no field other than `{field}`."
             ),
             input=(
                 f"Coalesced Stitch record:\n{coalesced}\n\nSource records behind it:\n{sources}"
@@ -140,12 +137,12 @@ async def _suggest(
     if parsed is None:
         raise ModelOutputError("Model returned no parsed output.")
 
-    cites = extract_citations(response.output)
+    cites = extract_citations(response.output, parsed.citations) if parsed.value is not None else []
 
     return FieldSuggestion(
         resource_id=resource_id,
         field=field,
-        value=parsed.value if bool(cites) else None,
+        value=parsed.value if cites else None,
         citations=cites,
         model=response.model,
         rationale=parsed.rationale,
@@ -155,24 +152,22 @@ async def _suggest(
 
 
 def extract_citations(
-    response_output: list[ParsedResponseOutputItem],
+    response_output: Sequence[ParsedResponseOutputItem],
+    claimed_citations: Sequence[Citation],
 ) -> list[Citation]:
-    cited_urls: set[str] = set()
-
+    """Keep model citations whose exact URLs were observed by the web-search tool."""
+    observed_urls: set[str] = set()
     for item in response_output:
         match item:
-            case ResponseOutputMessage(content=parts):
-                for part in parts:
-                    if part.type == "output_text":
-                        cited_urls.update(
-                            annotation.url
-                            for annotation in part.annotations
-                            if annotation.type == "url_citation"
-                        )
             case ResponseFunctionWebSearch(action=ActionSearch(sources=sources_)):
-                cited_urls.update(s.url for s in sources_ or ())
+                observed_urls.update(s.url for s in sources_ or ())
             case ResponseFunctionWebSearch(
                 action=ActionFind(url=str(url_)) | ActionOpenPage(url=str(url_))
             ):
-                cited_urls.add(url_)
-    return [Citation(url=u) for u in cited_urls]
+                observed_urls.add(url_)
+
+    citations: dict[str, Citation] = {}
+    for citation in claimed_citations:
+        if citation.url in observed_urls:
+            citations.setdefault(citation.url, citation)
+    return list(citations.values())
