@@ -40,6 +40,11 @@ class Record(BaseModel):
     country: str | None = None
 
 
+class ConstrainedRecord(Record):
+    well_count: int | None = Field(default=None, gt=0, le=10)
+    region_code: str | None = Field(default=None, max_length=3)
+
+
 class SourceRow(BaseModel):
     source: str
     name: str | None = None
@@ -191,7 +196,7 @@ def search(*urls: str) -> dict[str, Any]:
 
 
 def client_with_parsed_suggestion(
-    mocker: MockerFixture, *, value: str | None, citation: Citation, observed_url: str
+    mocker: MockerFixture, *, value: str | int | None, citation: Citation, observed_url: str
 ) -> MagicMock:
     response = mocker.Mock(
         output_parsed=mocker.Mock(value=value, rationale="Model rationale", citations=[citation]),
@@ -228,6 +233,66 @@ async def test_suggest_returns_cited_value(mocker: MockerFixture) -> None:
     assert suggestion.field == "basin"
     assert suggestion.value == "Permian"
     assert suggestion.citations == [citation]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("field_name", "valid_value", "invalid_values", "expected_schema"),
+    [
+        pytest.param("basin", "Permian", [42], {"type": "string"}, id="plain-field"),
+        pytest.param(
+            "well_count",
+            10,
+            [0, 11],
+            {"type": "integer", "exclusiveMinimum": 0, "maximum": 10},
+            id="numeric-bounds",
+        ),
+        pytest.param(
+            "region_code",
+            "ABC",
+            ["ABCD"],
+            {"type": "string", "maxLength": 3},
+            id="string-length",
+        ),
+    ],
+)
+async def test_suggest_passes_field_schema_as_text_format(
+    mocker: MockerFixture,
+    field_name: str,
+    valid_value: str | int,
+    invalid_values: list[str | int],
+    expected_schema: dict[str, str | int],
+) -> None:
+    citation = Citation(url="https://source.test")
+    client = client_with_parsed_suggestion(
+        mocker, value=valid_value, citation=citation, observed_url=citation.url
+    )
+
+    await stitch_core_llm._suggest(  # noqa: SLF001
+        client=client,
+        resource_id=42,
+        field=field_name,
+        detail_view=Suggestable(data=ConstrainedRecord(), suggestable_fields=(field_name,)),
+        observed_at=datetime.now(UTC),
+        settings=LLMSettings(azure_openai_model="test-model"),
+    )
+
+    client.responses.parse.assert_awaited_once()
+    text_format = client.responses.parse.await_args.kwargs["text_format"]
+    assert issubclass(text_format, BaseModel)
+    properties = text_format.model_json_schema()["properties"]
+    assert set(properties) == {"value", "rationale", "citations"}
+    assert any(
+        all(branch.get(key) == expected for key, expected in expected_schema.items())
+        for branch in properties["value"]["anyOf"]
+    )
+
+    payload = {"rationale": "Model rationale", "citations": []}
+    assert text_format.model_validate(dict(payload, value=valid_value)).value == valid_value
+    assert text_format.model_validate(dict(payload, value=None)).value is None
+    for invalid_value in invalid_values:
+        with pytest.raises(ValidationError):
+            text_format.model_validate(dict(payload, value=invalid_value))
 
 
 @pytest.mark.anyio
