@@ -1,23 +1,35 @@
 import logging
 from contextvars import ContextVar
 from time import perf_counter
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from opentelemetry import trace
 
 try:
     from starlette.middleware.base import BaseHTTPMiddleware
-    from starlette.routing import Match
+    from starlette.routing import Match, Mount
 except ModuleNotFoundError as exc:
     raise ModuleNotFoundError(
         "stitch.core.observability.middleware requires Starlette; "
         "install it via the extra: rmi-stitch-core[asgi]"
     ) from exc
 
+# FastAPI is optional: the `asgi` extra needs only Starlette. Since FastAPI 0.137,
+# `include_router` adds one path-less node to `app.routes`; `iter_route_contexts`
+# (public since 0.137.2) expands it into matchable routes with their full paths.
+try:
+    from fastapi.routing import iter_route_contexts
+except ImportError:
+    iter_route_contexts = None
+
 if TYPE_CHECKING:
+    from collections.abc import Iterable, Sequence
+
     from starlette.requests import Request
     from starlette.responses import Response
+    from starlette.routing import BaseRoute
+    from starlette.types import Scope
 
 _request_logger = logging.getLogger("stitch.core.observability.request")
 
@@ -31,11 +43,30 @@ scenario_var: ContextVar[str | None] = ContextVar("stitch_scenario", default=Non
 
 
 def _route_template(request: "Request") -> str:
-    for route in request.app.routes:
-        match, _ = route.matches(request.scope)
-        if match == Match.FULL:
-            return getattr(route, "path", request.url.path)
-    return request.url.path
+    return _match_routes(request.app.routes, request.scope, "") or request.url.path
+
+
+def _matchable_routes(routes: "Sequence[BaseRoute]") -> "Iterable[Any]":
+    if iter_route_contexts is None:
+        return routes
+    return iter_route_contexts(routes)
+
+
+def _match_routes(routes: "Sequence[BaseRoute]", scope: "Scope", prefix: str) -> str | None:
+    for route in _matchable_routes(routes):
+        match, child_scope = route.matches(scope)
+        if match != Match.FULL:
+            continue
+        # `iter_route_contexts` wraps every route, mounts included; the wrapper keeps
+        # the real route as `original_route` and reports the effective `path`.
+        original = getattr(route, "original_route", route)
+        if isinstance(original, Mount):
+            mount_prefix = prefix + route.path
+            inner = _match_routes(original.routes, {**scope, **child_scope}, mount_prefix)
+            return inner or mount_prefix
+        path = getattr(route, "path", None)
+        return prefix + path if path is not None else None
+    return None
 
 
 class RequestContextMiddleware(BaseHTTPMiddleware):
