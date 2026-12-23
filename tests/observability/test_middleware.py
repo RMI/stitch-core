@@ -3,7 +3,7 @@ import logging
 import sys
 
 import pytest
-from fastapi import FastAPI
+from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
 
 from stitch.core.observability import middleware as mw
@@ -43,6 +43,74 @@ def test_emits_summary_and_sets_request_id_header(caplog) -> None:
     assert event["status_code"] == 200
     assert event["duration_ms"] >= 0
     assert event["scenario"] is None
+
+
+def _make_routed_app() -> FastAPI:
+    """An app shaped like Stitch: a plain route, an included v1 router, a mounted v2 app."""
+
+    def record_route() -> dict:
+        return {"route_var": mw.route_var.get()}
+
+    app = FastAPI()
+    app.add_middleware(RequestContextMiddleware)
+
+    @app.get("/health")
+    async def health():
+        return record_route()
+
+    v1 = APIRouter()
+
+    @v1.get("/oil-gas-fields/{id}")
+    async def v1_field(id: int):
+        return record_route()
+
+    app.include_router(v1, prefix="/api/v1")
+
+    v2_fields = APIRouter()
+
+    @v2_fields.get("/oil-gas-fields/{id}")
+    async def v2_field(id: int):
+        return record_route()
+
+    v2 = FastAPI()
+    v2.include_router(v2_fields)
+    app.mount("/api/v2", v2)
+
+    return app
+
+
+@pytest.mark.parametrize(
+    ("url", "expected_route"),
+    [
+        ("/health", "/health"),
+        ("/api/v1/oil-gas-fields/7", "/api/v1/oil-gas-fields/{id}"),
+        ("/api/v2/oil-gas-fields/7", "/api/v2/oil-gas-fields/{id}"),
+    ],
+)
+def test_route_template_for_plain_included_and_mounted_routes(caplog, url, expected_route) -> None:
+    client = TestClient(_make_routed_app())
+    with caplog.at_level(logging.INFO, logger="stitch.core.observability.request"):
+        response = client.get(url)
+
+    assert response.status_code == 200
+    assert response.json() == {"route_var": expected_route}
+    assert _request_events(caplog)[-1]["route"] == expected_route
+
+
+@pytest.mark.parametrize(
+    ("url", "expected_route"),
+    [
+        ("/no/such/route", "/no/such/route"),
+        ("/api/v2/no-such-route", "/api/v2"),
+    ],
+)
+def test_route_template_when_no_route_matches(caplog, url, expected_route) -> None:
+    client = TestClient(_make_routed_app())
+    with caplog.at_level(logging.INFO, logger="stitch.core.observability.request"):
+        response = client.get(url)
+
+    assert response.status_code == 404
+    assert _request_events(caplog)[-1]["route"] == expected_route
 
 
 def test_scenario_header_is_captured_and_truncated(caplog) -> None:
